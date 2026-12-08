@@ -1,333 +1,255 @@
+
 <p align="center">
   <img src="images/Cabecalho.png" alt="Cabeçalho" width="100%">
 </p>
 
-# Comandos para Extração e Análise de Resultados no GROMACS
+# Simulação de Dinâmica Molecular de uma Proteína Pequena com o GROMACS
 
-> **Guia rápido de pós-processamento de simulações de Dinâmica Molecular (MD).**
-> Um passo a passo para sair da trajetória bruta (`md.xtc`) e chegar aos gráficos de RMSD, RMSF, raio de giro, SASA e muito mais.
+**Autor:** Abraham Contreras*
 
-**Autor:** Abraham Contreras
-
----
-
-## Sobre este repositório
-
-Este repositório é um **guia de consulta**: ele reúne, em um só lugar, os comandos mais usados para tratar e analisar uma simulação feita no [GROMACS](https://www.gromacs.org/).
-
-* Não há scripts nem programas aqui. Todo o conteúdo está neste README.
-* Os comandos foram feitos para serem **copiados e colados no terminal**.
-* Cada comando vem com uma explicação do que ele faz, quais grupos escolher e como interpretar o resultado.
-
-## Sumário
-
-1. [Antes de começar](#antes-de-começar)
-2. [Visão geral do fluxo](#visão-geral-do-fluxo)
-3. [Tratar a trajetória](#1-tratar-a-trajetória)
-4. [Análises estruturais básicas](#2-análises-estruturais-básicas)
-5. [Análises de superfície e interações](#3-análises-de-superfície-e-interações)
-6. [Arquivos de índice e clusterização](#4-arquivos-de-índice-e-clusterização)
-7. [Gerenciar simulações](#5-gerenciar-simulações)
-8. [Converter `.xvg` em `.txt`](#6-converter-xvg-em-txt)
+> **Guia Passo a Passo de Preparação, Equilibração, Produção e Análise de Dinâmica Molecular (MD)**
 
 ---
 
-## Antes de começar
+## Visão Geral do Tutorial
 
-### Arquivos necessários
+* **Sistema Modelo:** Fator Xa (proteína envolvida na coagulação sanguínea — PDB ID: `1FJS`).
+* **Software:** GROMACS 2024 (2023) e módulos Python (`nglview`, `pandas`, `mdtraj`).
+* **Ferramentas Opcionais:** VMD (visualização 3D) e Xmgrace (gráficos).
+* **Campo de Força e Solvente:** `CHARMM27` (*all-atom*) + água `TIP3P` em caixa dodecaédrica rômbica com NaCl `0,15 M`.
 
-Os comandos assumem que você está na pasta da simulação e que ela contém:
+---
 
-| Arquivo | O que é |
-| --- | --- |
-| `md.tpr` | Arquivo de entrada da simulação (estrutura, topologia e parâmetros) |
-| `md.xtc` | Trajetória da simulação (as posições dos átomos ao longo do tempo) |
-| `md.cpt` | Checkpoint (só é necessário para continuar ou estender a simulação) |
-| `index.ndx` | Arquivo de índice com grupos personalizados (opcional, veja a [seção 4](#4-arquivos-de-índice-e-clusterização)) |
+## 1. Preparação da Estrutura e Topologia
 
-> Se os seus arquivos têm outros nomes, basta trocá-los nos comandos.
+### Limpeza do Arquivo PDB
 
-### Como escolher os grupos (seleções)
-
-Muitas ferramentas do GROMACS **perguntam no terminal** quais átomos você quer usar, mostrando uma lista numerada. Neste guia, cada comando indica o grupo a escolher, assim: `Backbone` (4).
-
-Em uma simulação de proteína, os grupos padrão costumam ser:
-
-| Nº | Grupo | O que contém |
-| :-: | --- | --- |
-| 0 | `System` | Tudo (proteína, água e íons) |
-| 1 | `Protein` | Todos os átomos da proteína |
-| 3 | `C-alpha` | Apenas os carbonos alfa |
-| 4 | `Backbone` | Esqueleto da cadeia principal |
-
-> **Atenção:** os números podem mudar (por exemplo, se houver ligante ou grupos extras). Sempre confira a lista que aparece no terminal.
-
-### Dica: responder as perguntas automaticamente
-
-Em vez de digitar os números a cada execução, você pode enviá-los com `printf`. A ordem dos números segue a ordem das perguntas:
+Antes de gerar a topologia, remova heteroátomos (`HETATM`, como águas cristalográficas e ligantes) e linhas de conectividade (`CONECT`), além de verificar resíduos ou átomos ausentes (`MISSING`):
 
 ```bash
-# 1ª pergunta: grupo de ajuste (4) | 2ª pergunta: grupo de saída (0)
-printf "4\n0\n" | gmx trjconv -s md.tpr -f md_centered.xtc -o md_fit.xtc -fit rot+trans
+grep -v HETATM input/1fjs.pdb > 1fjs_protein_tmp.pdb
+grep -v CONECT 1fjs_protein_tmp.pdb > 1fjs_protein.pdb
+grep MISSING input/1fjs.pdb
+
 ```
 
-### Dica: unidade de tempo
+> *Nota:* Caso exista um ligante funcional ou água estrutural essencial no sítio ativo, eles não devem ser removidos cegamente.
 
-Por padrão, o GROMACS escreve o tempo em picossegundos (ps). A opção `-tu ns` converte para nanossegundos, o que deixa os gráficos mais fáceis de ler em simulações longas.
+### Geração da Topologia (`pdb2gmx`)
+
+Gera o arquivo de coordenadas processado (`.gro`), a topologia do sistema (`topol.top`) e os arquivos de cadeia/restrição de posição (`.itp`):
+
+```bash
+gmx pdb2gmx -f 1fjs_protein.pdb -o 1fjs_processed.gro -water tip3p -ff "charmm27"
+
+```
+
+| Opção Útil | Função |
+| --- | --- |
+| `-water` | Define o modelo de água (`tip3p`, `spce`, `spc`, `tip4p`, etc.). |
+| `-ignh` | Ignora hidrogênios do PDB original e os reconstrói conforme o campo de força. |
+| `-ter` | Permite escolher interativamente os estados de protonação dos terminais N e C. |
+| `-inter` | Permite definir estados de carga de resíduos ionizáveis (Glu, Asp, Lys, Arg, His) e pontes dissulfeto. |
 
 ---
 
-## Visão geral do fluxo
+## 2. Caixa de Simulação, Solvatação e Íons
 
-A trajetória bruta passa por três etapas de tratamento antes de ser analisada:
+### Etapa 1: Definir a Caixa de Simulação (`editconf`)
 
-```mermaid
-flowchart LR
-    A["md.xtc<br>trajetória bruta"] --> B["Etapa 1<br>Remover quebras (PBC)"]
-    B --> C["Etapa 2<br>Centralizar a proteína"]
-    C --> D["Etapa 3<br>Alinhar (fit)"]
-    D --> E["md_fit.xtc<br>pronta para análise"]
-    E --> F["RMSD · RMSF · Rg<br>SASA · H-bonds · DSSP"]
+Centraliza a proteína (`-c`) em um dodecaedro rômbico (`-bt dodecahedron`), mantendo distância mínima de `1,0 nm` até a borda (`-d 1.0`) para respeitar a convenção da imagem mínima:
+
+```bash
+gmx editconf -f 1fjs_processed.gro -o 1fjs_newbox.gro -c -d 1.0 -bt dodecahedron
+
 ```
 
-### Resumo das análises
+### Etapa 2: Preencher a Caixa com Água (`solvate`)
 
-| Análise | Comando | Arquivo de saída | O que mostra |
+Adiciona moléculas de solvente e atualiza automaticamente a diretiva `[ molecules ]` no `topol.top`:
+
+```bash
+gmx solvate -cp 1fjs_newbox.gro -cs spc216.gro -o 1fjs_solv.gro -p topol.top
+
+```
+
+### Etapa 3: Neutralizar e Adicionar Íons Fisiológicos (`grompp` + `genion`)
+
+Substitui moléculas de água (`SOL`) por íons $\text{Na}^+$ e $\text{Cl}^-$ para neutralizar a carga líquida da proteína ($-2e$) e atingir concentração de `0,15 M`:
+
+```bash
+touch ions.mdp
+gmx grompp -f ions.mdp -c 1fjs_solv.gro -p topol.top -o ions.tpr
+printf "SOL\n" | gmx genion -s ions.tpr -o 1fjs_solv_ions.gro -conc 0.15 -p topol.top -pname NA -nname CL -neutral
+
+```
+
+* **Seleção:** `SOL` (substitui apenas moléculas de solvente).
+* *Atenção:* Execute o `gmx genion` apenas uma vez, pois ele altera o `topol.top` diretamente (*in-place*).
+
+---
+
+## 3. Minimização de Energia (EM)
+
+Relaxa a geometria do sistema e remove choques estéricos antes de iniciar a dinâmica:
+
+```bash
+gmx grompp -f input/emin-charmm.mdp -c 1fjs_solv_ions.gro -p topol.top -o em.tpr
+gmx mdrun -v -deffnm em -ntmpi 1 -ntomp 1
+
+```
+
+### Critérios de Convergência e Verificação
+
+* **Energia Potencial ($E_{\text{pot}}$):** Deve ser negativa e da ordem de $-10^5\text{ kJ/mol}$ para proteínas solvatadas.
+* **Força Máxima ($F_{\text{max}}$):** Deve convergir abaixo do limite definido no `.mdp` (`emtol = 1000.0 kJ/(mol nm)`).
+
+```bash
+# Extrair curva de energia potencial
+printf "Potential\n0\n" | gmx energy -f em.edr -o potential.xvg -xvg none
+
+```
+
+---
+
+## 4. Equilibração (NVT e NPT)
+
+Durante as duas etapas de equilibração, os átomos pesados da proteína permanecem restritos (`define = -DPOSRES` no `.mdp`, referência passada via `-r`) enquanto o solvente e os íons se acomodam ao redor da estrutura.
+
+### Fase 1: Equilibração Térmica — Ensemble NVT (100 ps)
+
+Estabiliza a temperatura do sistema a `300 K` utilizando o termostato `V-rescale`:
+
+```bash
+gmx grompp -f input/nvt-charmm.mdp -c em.gro -r em.gro -p topol.top -o nvt.tpr
+gmx mdrun -ntmpi 1 -ntomp 8 -v -deffnm nvt
+
+# Verificar estabilização da temperatura (ignorando os primeiros 20 ps)
+echo "Temperature" | gmx energy -f nvt.edr -o temperature.xvg -xvg none -b 20
+
+```
+
+### Fase 2: Equilibração Bárica — Ensemble NPT (100 ps)
+
+Continua a partir do checkpoint (`-t nvt.cpt`) para estabilizar a pressão (`1 bar`) e a densidade ($\approx 1000\text{–}1020\text{ kg/m}^3$) utilizando o barostato `C-rescale`:
+
+```bash
+gmx grompp -f input/npt-charmm.mdp -c nvt.gro -r nvt.gro -t nvt.cpt -p topol.top -o npt.tpr
+gmx mdrun -ntmpi 1 -ntomp 8 -v -deffnm npt
+
+# Verificar pressão e densidade
+echo "Pressure" | gmx energy -f npt.edr -o pressure.xvg -xvg none
+echo "Density" | gmx energy -f npt.edr -o density.xvg -xvg none
+
+```
+
+---
+
+## 5. Dinâmica Molecular de Produção (1 ns)
+
+Remove as restrições de posição da proteína e coleta a trajetória produtiva a partir do estado equilibrado em NPT:
+
+```bash
+gmx grompp -f input/md-charmm.mdp -c npt.gro -t npt.cpt -p topol.top -o md.tpr
+gmx mdrun -ntmpi 1 -ntomp 8 -v -deffnm md
+
+```
+
+---
+
+## 6. Pós-Processamento e Análises da Trajetória
+
+### Correção de PBC e Centralização (`trjconv`)
+
+Remove quebras da proteína nas bordas da caixa e centraliza o soluto:
+
+```bash
+printf "1\n1\n" | gmx trjconv -s md.tpr -f md.xtc -o md_center.xtc -center -pbc mol
+
+```
+
+* **Seleção de Centralização:** `Protein` (1)
+* **Seleção de Saída:** `Protein` (1)
+
+### Verificação da Imagem Mínima (`mindist`)
+
+Garante que a distância entre a proteína e sua imagem periódica permaneça maior que o raio de corte de interações não ligadas (`1,2 nm`):
+
+```bash
+printf "1\n" | gmx mindist -s md.tpr -f md_center.xtc -pi -od mindist.xvg
+
+```
+
+### Estabilidade Estrutural (`rms` e `gyrate`)
+
+```bash
+# RMSD do Backbone em relação à estrutura minimizada/cristalográfica
+printf "4\n1\n" | gmx rms -s em.tpr -f md_center.xtc -o rmsd_xray.xvg -tu ns -xvg none
+
+# Raio de Giro (Rg) da proteína
+echo "1" | gmx gyrate -f md_center.xtc -s md.tpr -o gyrate.xvg -xvg none
+
+```
+
+### Grupos de Índice Customizados e Ligações de Hidrogênio (`make_ndx`, `select`, `hbond`)
+
+Divide a proteína em suas cadeias individuais (Cadeia A e Cadeia L) para quantificar ligações de hidrogênio intercadeias:
+
+```bash
+# Opção A: Via gmx make_ndx (divide a proteína por cadeias)
+printf "splitch 1\nq\n" | gmx make_ndx -f nvt.tpr -o chains_make_ndx.ndx
+printf "17\n18\n" | gmx hbond -f md.xtc -s md.tpr -n chains_make_ndx.ndx -num hbnum_ndx.xvg -xvg none
+
+# Opção B: Via gmx select (seleção por molécula)
+printf 'group "Protein" and mol 1\ngroup "Protein" and mol 2\n' | gmx select -s nvt.tpr -on chains_select.ndx
+printf "0\n1\n" | gmx hbond -f md.xtc -s md.tpr -n chains_select.ndx -num hbnum.xvg -xvg none
+
+```
+
+### Relatório Reprodutível de Métodos (`report-methods`)
+
+Gera um resumo técnico dos parâmetros físicos e algoritmos utilizados na simulação:
+
+```bash
+gmx report-methods -s md.tpr
+
+```
+
+---
+
+## 7. Otimização de Desempenho (Passos de Tempo Maiores)
+
+Para acelerar simulações mantendo a estabilidade numérica (comparação medida em 8 CPUs AMD EPYC-Milan):
+
+| Método | Configuração `.mdp` Principal | Passo de Tempo (`dt`) | Desempenho (ns/dia) |
 | --- | --- | --- | --- |
-| RMSD | `gmx rms` | `rmsd.xvg` | Se a estrutura se afasta da referência e se o sistema estabilizou |
-| Raio de giro | `gmx gyrate` | `gyrate.xvg` | Compactação da proteína |
-| RMSF | `gmx rmsf` | `rmsf.xvg` | Flexibilidade de cada resíduo |
-| SASA | `gmx sasa` | `sasa.xvg` | Área exposta ao solvente |
-| Ligações de hidrogênio | `gmx hbond` | `hbnum.xvg` | Quantas ligações de H existem ao longo do tempo |
-| Distância entre grupos | `gmx pairdist` | `pairdist.xvg` | Quão próximos estão dois grupos |
-| Estrutura secundária | `gmx dssp` | `dssp.xpm` | Hélices, folhas e voltas ao longo do tempo |
-| Clusterização | `gmx cluster` | vários | Famílias de conformações semelhantes |
+| **MD Regular** | Padrão (`constraints = h-bonds`) | `2 fs` | `26,9` |
+| **Reparticionamento de Massa** | `mass-repartition-factor = 3` | `4 fs` | `52,3` |
+| **Passos de Tempo Múltiplos (MTS)** | `mts = yes`, `mts-level2-forces = longrange-nonbonded` | `2 / 4 fs` | `28,3` |
+| **Passos de Tempo Múltiplos (MTS)** | `mts = yes`, `mts-level2-forces = nonbonded longrange-nonbonded` | `2 / 4 fs` | `50,8` |
+
+```bash
+# Exemplo com Reparticionamento de Massa (4 fs)
+gmx grompp -f input/md-mass-charmm.mdp -c npt.gro -t npt.cpt -p topol.top -o md-mass.tpr
+gmx mdrun -v -deffnm md-mass -ntmpi 1 -ntomp 8
+
+# Exemplo com Passos de Tempo Múltiplos (MTS)
+gmx grompp -f input/md-mts-charmm.mdp -c npt.gro -t npt.cpt -p topol.top -o md-mts-charmm.tpr
+gmx mdrun -v -deffnm md-mts-charmm -ntmpi 1 -ntomp 8
+
+```
 
 ---
 
-## 1. Tratar a trajetória
+## 8. Plotagem Rápida dos Resultados em Python
 
-### Por que isso é necessário?
+Como os arquivos `.xvg` foram exportados com `-xvg none` (sem cabeçalhos `#` ou `@`), eles podem ser carregados diretamente via `pandas`:
 
-As **Condições de Contorno Periódicas** (*Periodic Boundary Conditions*, PBC) simulam um sistema infinito repetindo a caixa de simulação em todas as direções. Isso evita efeitos de borda, mas, como as moléculas se movem, o resultado bruto costuma parecer estranho:
+```python
+import pandas as pd
 
-* Proteínas "quebradas" ao cruzar a borda da caixa.
-* Moléculas fora do centro, ou buracos visíveis no solvente.
-* A caixa parecendo ter outra forma (por exemplo, um dodecaedro que parece um cubo inclinado).
+# Exemplo: Plotar RMSD ou Raio de Giro
+df = pd.read_csv('rmsd_xray.xvg', sep=r'\s+', header=None, names=['time', 'RMSD'])
+df.plot(x='time', y='RMSD')
 
-Nada disso é erro da simulação: é só uma questão de **como as coordenadas são escritas**. Por isso, a trajetória deve ser tratada antes das análises.
-
-### Etapa 1: remover as quebras da molécula
-
-Reúne cada molécula inteira, sem cortes nas bordas da caixa.
-
-```bash
-gmx trjconv -s md.tpr -f md.xtc -o md_noPBC.xtc -pbc mol -ur compact
 ```
-
-* **Seleção de saída:** `System` (0)
-* **Se houver vários monômeros ou complexos que se separam:** pode ser necessário testar `-pbc nojump` ou `-pbc cluster`.
-
-### Etapa 2: centralizar o soluto na caixa
-
-Coloca a proteína no centro da caixa em todos os quadros.
-
-```bash
-gmx trjconv -s md.tpr -f md_noPBC.xtc -o md_centered.xtc -center -pbc mol -ur compact
-```
-
-* **Seleção para centralizar:** `Protein` (1)
-* **Seleção de saída:** `System` (0)
-
-### Etapa 3: alinhar a trajetória (fit)
-
-Remove a rotação e o deslocamento globais da proteína, mantendo apenas os movimentos internos.
-
-```bash
-gmx trjconv -s md.tpr -f md_centered.xtc -o md_fit.xtc -fit rot+trans
-```
-
-* **Seleção para o ajuste (fit):** `Backbone` (4)
-* **Seleção de saída:** `System` (0)
-
-> **Por que o fit é indispensável?**
-> Sem o alinhamento, a rotação global da proteína durante a simulação é contada como mudança de estrutura, o que **distorce completamente o RMSD e o RMSF**.
-
-A partir daqui, **use sempre `md_fit.xtc`** nas análises.
-
----
-
-## 2. Análises estruturais básicas
-
-### RMSD (*Root-Mean-Square Deviation*)
-
-Mede o quanto a estrutura se afastou, em média, de uma estrutura de referência ao longo do tempo. Quando a curva chega a um **platô**, é um sinal de que o sistema se estabilizou.
-
-```bash
-gmx rms -s md.tpr -f md_fit.xtc -o rmsd.xvg -tu ns
-```
-
-* **Seleção de ajuste:** `Backbone` (4)
-* **Seleção de cálculo:** `Backbone` (4)
-
-### Raio de giro ($R_g$)
-
-Mede o quão compacta é a proteína. Se o raio de giro **aumenta** com o tempo, a proteína pode estar perdendo a estrutura (desnovelando).
-
-```bash
-gmx gyrate -s md.tpr -f md_fit.xtc -o gyrate.xvg
-```
-
-* **Seleção:** `Protein` (1)
-
-### RMSF (*Root-Mean-Square Fluctuation*)
-
-Mede o quanto cada resíduo se move ao longo da simulação. Picos indicam regiões flexíveis (como alças e *loops*); valores baixos indicam regiões rígidas (como hélices e folhas).
-
-```bash
-gmx rmsf -s md.tpr -f md_fit.xtc -o rmsf.xvg -res
-```
-
-* **Seleção:** `Backbone` (4)
-* A opção `-res` calcula **um valor por resíduo**, em vez de um por átomo.
-
-#### Visualizar o RMSF em 3D (B-factor)
-
-Grava os valores de flutuação no campo B-factor de um PDB. Assim, programas como VMD ou Chimera podem colorir a proteína por flexibilidade.
-
-```bash
-gmx rmsf -s md.tpr -f md_fit.xtc -oq rmsf_bfactor.pdb -res
-```
-
-* **Seleção:** `Protein` (1)
-
----
-
-## 3. Análises de superfície e interações
-
-### SASA (área de superfície acessível ao solvente)
-
-Calcula a área da proteína que fica exposta ao solvente (algoritmo de Eisenhaber et al.). Gera a SASA total ao longo do tempo e a média por resíduo.
-
-```bash
-gmx sasa -f md_fit.xtc -s md.tpr -n index.ndx -o sasa.xvg -or sasa_perresidue.xvg -tu ns -pbc yes
-```
-
-> Este comando usa `-n index.ndx`. Se você ainda não criou esse arquivo, veja a [seção 4](#4-arquivos-de-índice-e-clusterização) ou remova a opção `-n`.
-
-### Ligações de hidrogênio
-
-Conta as ligações de hidrogênio dentro de um grupo, ou entre dois grupos, usando critérios de distância e de ângulo.
-
-```bash
-gmx hbond -f md_fit.xtc -s md.tpr -tu ns
-```
-
-* O GROMACS pergunta quais grupos usar. O número de ligações ao longo do tempo fica em `hbnum.xvg`.
-
-### Distância entre grupos
-
-Mede a distância entre dois grupos de átomos ao longo do tempo (por padrão, a distância mínima).
-
-```bash
-gmx pairdist -f md_fit.xtc -s md.tpr -o pairdist.xvg -tu ns
-```
-
-* O GROMACS pergunta o grupo de referência e o grupo de seleção.
-* Use `-type max` para a distância máxima. Para a distância entre centros de massa, use `gmx distance`.
-
-### Estrutura secundária (DSSP)
-
-Mostra como as estruturas secundárias (hélices $\alpha$, folhas $\beta$ etc.) aparecem e desaparecem ao longo da trajetória.
-
-```bash
-# 1) Executar a análise DSSP
-gmx dssp -f md_fit.xtc -s md.tpr -o dssp.xpm -sc scount.xvg -tu ns
-
-# 2) Converter o mapa XPM para uma imagem vetorial (EPS)
-gmx xpm2ps -f dssp.xpm -o dssp.eps -di in.m2p
-```
-
-* `dssp.xpm`: mapa de estrutura secundária por resíduo e por tempo.
-* `scount.xvg`: quantidade de cada tipo de estrutura ao longo do tempo.
-* O `gmx dssp` está disponível em versões recentes do GROMACS (2023 em diante).
-
----
-
-## 4. Arquivos de índice e clusterização
-
-### Criar grupos personalizados (`make_ndx`)
-
-Permite criar grupos de resíduos, cadeias ou átomos específicos para análises direcionadas.
-
-```bash
-gmx make_ndx -f md.tpr -o index.ndx
-```
-
-Dentro do programa, digite as seleções desejadas. Exemplo:
-
-```text
-r 59-171 & 4
-```
-
-Isso seleciona o **backbone (4) dos resíduos 59 a 171**. Para salvar e sair, digite `q`.
-
-O novo grupo aparece no fim da lista, com um número próprio. Nas análises, informe o arquivo com `-n index.ndx` e escolha esse número quando o GROMACS perguntar.
-
-### Clusterização estrutural
-
-Agrupa conformações parecidas da trajetória a partir de uma matriz de RMSD. É útil para encontrar as estruturas mais representativas da simulação.
-
-```bash
-gmx cluster -f md_fit.xtc -s md.tpr -cutoff 0.1 -dist -sz -ntr -clid -wcl 0 -method gromos -cl clusters.pdb
-```
-
-* **Seleção para o cálculo do RMSD:** `Backbone` (4)
-* **Seleção para a estrutura de saída:** `Protein` (1)
-* `-cutoff 0.1`: duas conformações entram no mesmo grupo se o RMSD entre elas for de até 0,1 nm.
-* `-cl clusters.pdb`: salva a estrutura representativa de cada grupo.
-
----
-
-## 5. Gerenciar simulações
-
-| Ação | Comando |
-| --- | --- |
-| **Estender o tempo de simulação** (+50 ns) | `gmx convert-tpr -s md.tpr -extend 50000 -o md_ext.tpr` |
-| **Continuar uma simulação interrompida** | `gmx mdrun -s md.tpr -cpi md.cpt -v -deffnm md` |
-| **Continuar a extensão (novos arquivos)** | `gmx mdrun -s md_ext.tpr -cpi md.cpt -noappend -v -deffnm md_ext` |
-| **Continuar a extensão (anexar aos arquivos antigos)** | `gmx mdrun -s md_ext.tpr -cpi md.cpt -v -append -deffnm md` |
-| **Concatenar trajetórias** (`.xtc`) | `gmx trjcat -f md_1.xtc md_2.xtc -o trajectory_full.xtc` |
-
-> O valor de `-extend` é dado em **picossegundos**: `50000` ps equivalem a 50 ns.
-
----
-
-## 6. Converter `.xvg` em `.txt`
-
-Os arquivos `.xvg` do GROMACS começam com linhas de cabeçalho (iniciadas por `#` e `@`). Os comandos abaixo removem esse cabeçalho e deixam só as colunas de dados, prontas para **Python**, **R** ou **GraphPad**:
-
-```bash
-# Raio de giro (tempo, Rg)
-awk '!/^[#@]/ {print $1, $2}' gyrate.xvg > gyrate.txt
-
-# RMSD (tempo, RMSD)
-awk '!/^[#@]/ {print $1, $2}' rmsd.xvg > rmsd.txt
-
-# RMSF (resíduo, RMSF)
-awk '!/^[#@]/ {print $1, $2}' rmsf.xvg > rmsf.txt
-
-# SASA (tempo, área total)
-awk '!/^[#@]/ {print $1, $2}' sasa.xvg > sasa.txt
-
-# Ligações de hidrogênio (tempo, nº de ligações, nº de pares)
-awk '!/^[#@]/ {print $1, $2, $3}' hbnum.xvg > hbnum.txt
-```
-
-> Outra opção é adicionar `-xvg none` ao comando de análise: o GROMACS já grava o arquivo sem cabeçalho.
-
----
-
-<p align="center">
-  <img src="images/footer.png" alt="Rodapé" width="100%">
-</p>
